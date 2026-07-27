@@ -37,6 +37,7 @@ jobs:
         run: |
           pnpm --dir .provider install --frozen-lockfile
           pnpm --dir .provider --filter @computesdk/cmd build
+          pnpm --dir .provider --filter daemond build
           pnpm --dir .provider --filter computesdk build
           pnpm --dir .provider --filter @computesdk/provider build
           pnpm --dir .provider --filter @computesdk/sandbox0 build
