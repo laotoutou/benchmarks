@@ -22,6 +22,7 @@
     "bench:railway": "tsx benchmarks/src/run.ts --provider railway",
     "bench:render": "tsx benchmarks/src/run.ts --provider render",
     "bench:runloop": "tsx benchmarks/src/run.ts --provider runloop",
+    "bench:sandbox0": "tsx benchmarks/src/run.ts --provider sandbox0",
     "bench:vercel": "tsx benchmarks/src/run.ts --provider vercel",
     "bench:just-bash": "tsx benchmarks/src/run.ts --provider just-bash",
     "bench:sprites": "tsx benchmarks/src/run.ts --provider sprites",

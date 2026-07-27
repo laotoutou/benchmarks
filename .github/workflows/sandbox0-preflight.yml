@@ -1,0 +1,70 @@
+name: Sandbox0 Benchmark Preflight
+
+on:
+  push:
+    branches:
+      - agent/add-sandbox0-benchmark
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout benchmarks
+        uses: actions/checkout@v4
+
+      - name: Checkout Sandbox0 provider
+        uses: actions/checkout@v4
+        with:
+          repository: laotoutou/computesdk
+          ref: f1c7e4c9d97d3393de867bc150e33e98e396cd61
+          path: .provider
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install benchmark dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build unpublished Sandbox0 provider
+        run: |
+          pnpm --dir .provider install --frozen-lockfile
+          pnpm --dir .provider --filter @computesdk/cmd build
+          pnpm --dir .provider --filter computesdk build
+          pnpm --dir .provider --filter @computesdk/provider build
+          pnpm --dir .provider --filter @computesdk/sandbox0 build
+          mkdir -p node_modules/@computesdk
+          ln -s "$GITHUB_WORKSPACE/.provider/packages/sandbox0" node_modules/@computesdk/sandbox0
+
+      - name: Typecheck benchmark integration
+        run: pnpm typecheck
+
+      - name: Run Sandbox0 sequential preflight
+        env:
+          SANDBOX0_TOKEN: ${{ secrets.SANDBOX0_TOKEN }}
+          SANDBOX0_BASE_URL: ${{ vars.SANDBOX0_BASE_URL }}
+        run: pnpm run bench:sandbox0 -- --mode sequential --iterations 3 --concurrency 1
+
+      - name: Verify successful samples and cleanup
+        env:
+          SANDBOX0_TOKEN: ${{ secrets.SANDBOX0_TOKEN }}
+          SANDBOX0_BASE_URL: ${{ vars.SANDBOX0_BASE_URL }}
+        run: |
+          jq -e '.results[] | select(.provider == "sandbox0") | (.skipped != true and (.iterations | length == 3) and ([.iterations[] | select(.error)] | length == 0))' results/sequential_tti/latest.json
+          node --input-type=module -e "import { sandbox0 } from '@computesdk/sandbox0'; const remaining = await sandbox0().sandbox.list(); if (remaining.length) throw new Error('Sandbox0 cleanup left ' + remaining.length + ' sandbox(es)'); console.log('Sandbox0 cleanup verified: 0 remaining sandboxes');"
+
+      - name: Upload preflight result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox0-preflight-result
+          path: results/sequential_tti/
+          if-no-files-found: ignore
+          retention-days: 7
