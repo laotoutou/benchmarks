@@ -98,7 +98,7 @@ jobs:
           }, null, 2));
           NODE
 
-      - name: Verify the 16 GiB template default and live 128 MiB profile
+      - name: Verify the current 4 GiB template default and live 128 MiB profile
         run: |
           node --input-type=module <<'NODE'
           import { sandbox0 } from '@computesdk/sandbox0';
@@ -152,11 +152,17 @@ jobs:
 
           const template = await client.templates.get('coding-agent');
           const templateMemory = template.spec.mainContainer?.resources.memory;
-          if (memoryMiB(templateMemory) !== 16384) {
-            throw new Error(`coding-agent template memory ${templateMemory ?? 'missing'}, expected 16384 MiB`);
+          if (memoryMiB(templateMemory) !== 4096) {
+            throw new Error(`coding-agent template memory ${templateMemory ?? 'missing'}, expected 4096 MiB`);
           }
 
-          const observations = [{ label: 'provider-default-template', memory: templateMemory }];
+          const observations = [{
+            label: 'provider-default-template',
+            templateId: template.templateId,
+            scope: template.scope,
+            memory: templateMemory,
+            updatedAt: template.updatedAt,
+          }];
           observations.push(await probe('tti-profile', { memory: 128, hardTtl: 900 }, 128));
           console.log(JSON.stringify(observations, null, 2));
           NODE
