@@ -209,57 +209,94 @@ jobs:
       - name: Clear stale results
         run: rm -rf results/
 
-      - name: Run sequential TTI at 128 MiB (100 samples)
+      - name: Run the PR's TTI task in all three modes (100 samples each)
         run: |
-          npx tsx packages/benchsdk-runner/dist/bin.js run benchmarks/sandbox/tti.bench.ts \
-            --provider sandbox0 \
-            --iterations 100
+          node --import tsx --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import { config, task } from './benchmarks/sandbox/tti.bench.ts';
 
-      - name: Run staggered TTI at 128 MiB (100 samples)
-        run: |
-          npx tsx packages/benchsdk-runner/dist/bin.js run benchmarks/sandbox/tti.bench.ts \
-            --provider sandbox0 \
-            --iterations 100 \
-            --concurrency 100 \
-            --stagger-delay-ms 200 \
-            --slug sandbox-staggered-local \
-            --name 'Sandbox staggered TTI (local)'
+          const participant = config.participants.find((candidate) => candidate.name === 'sandbox0');
+          if (!participant) throw new Error('Sandbox0 participant is missing');
+          if (participant.sandboxOptions?.memory !== 128 || participant.sandboxOptions?.hardTtl !== 900) {
+            throw new Error(`Unexpected Sandbox0 options: ${JSON.stringify(participant.sandboxOptions)}`);
+          }
 
-      - name: Run burst TTI at 128 MiB (100 samples)
-        run: |
-          npx tsx packages/benchsdk-runner/dist/bin.js run benchmarks/sandbox/tti.bench.ts \
-            --provider sandbox0 \
-            --iterations 100 \
-            --concurrency 100 \
-            --slug sandbox-burst-local \
-            --name 'Sandbox burst TTI (local)'
+          const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+          const errorText = (error) => error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 
-      - name: Verify 300 of 300 TTI samples succeeded
-        run: |
-          set -euo pipefail
-          for mode in sequential_tti staggered_tti burst_tti; do
-            result="results/${mode}/latest.json"
-            jq -e '
-              .results[]
-              | select(.provider == "sandbox0")
-              | (.skipped != true)
-                and (.iterations | length == 100)
-                and ([.iterations[] | select(.error)] | length == 0)
-                and (.successRate == 1)
-            ' "$result"
-            jq -c --arg mode "$mode" '
-              .results[]
-              | select(.provider == "sandbox0")
-              | {
-                  mode: $mode,
-                  samples: (.iterations | length),
-                  successRate,
-                  medianMs: .summary.ttiMs.median,
-                  p95Ms: .summary.ttiMs.p95,
-                  p99Ms: .summary.ttiMs.p99
-                }
-            ' "$result"
-          done
+          async function runOne(taskIndex) {
+            const measurements = {};
+            const steps = [];
+            const startedAt = performance.now();
+            try {
+              await task({
+                participant,
+                taskIndex,
+                async step(name, operation) {
+                  const stepStartedAt = performance.now();
+                  try {
+                    return await operation();
+                  } finally {
+                    steps.push({ name, latencyMs: performance.now() - stepStartedAt });
+                  }
+                },
+                measure(data) {
+                  Object.assign(measurements, data);
+                },
+                log() {},
+              });
+              return { taskIndex, ...measurements, wallMs: performance.now() - startedAt, steps };
+            } catch (error) {
+              return { taskIndex, error: errorText(error), wallMs: performance.now() - startedAt, steps };
+            }
+          }
+
+          function percentile(sorted, quantile) {
+            return sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * quantile) - 1)];
+          }
+
+          async function runMode(mode) {
+            let samples;
+            if (mode === 'sequential') {
+              samples = [];
+              for (let index = 0; index < 100; index += 1) {
+                const sample = await runOne(index);
+                samples.push(sample);
+                if (sample.error) break;
+              }
+            } else if (mode === 'staggered') {
+              samples = await Promise.all(Array.from({ length: 100 }, async (_, index) => {
+                await delay(index * 200);
+                return runOne(index);
+              }));
+            } else {
+              samples = await Promise.all(Array.from({ length: 100 }, (_, index) => runOne(index)));
+            }
+
+            const failures = samples.filter((sample) => sample.error);
+            const timings = samples.filter((sample) => !sample.error).map((sample) => sample.ttiMs).sort((a, b) => a - b);
+            const summary = {
+              mode,
+              samples: samples.length,
+              successes: timings.length,
+              failures: failures.length,
+              successRate: timings.length / samples.length,
+              medianMs: percentile(timings, 0.5),
+              p95Ms: percentile(timings, 0.95),
+              p99Ms: percentile(timings, 0.99),
+            };
+            fs.mkdirSync('results/pr266-validation', { recursive: true });
+            fs.writeFileSync(`results/pr266-validation/${mode}.json`, JSON.stringify({ summary, samples }, null, 2));
+            console.log(JSON.stringify(summary));
+            if (failures.length > 0) {
+              throw new Error(`${mode}: ${failures.length} failure(s); first: ${failures[0].error}`);
+            }
+          }
+
+          await runMode('sequential');
+          await runMode('staggered');
+          await runMode('burst');
+          NODE
 
       - name: Remove every validation-created sandbox
         if: always()
@@ -328,8 +365,8 @@ jobs:
         with:
           name: sandbox0-pr266-validation-results
           path: |
-            results/sequential_tti/latest.json
-            results/staggered_tti/latest.json
-            results/burst_tti/latest.json
+            results/pr266-validation/sequential.json
+            results/pr266-validation/staggered.json
+            results/pr266-validation/burst.json
           if-no-files-found: ignore
           retention-days: 14
